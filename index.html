@@ -2850,8 +2850,8 @@ function toast(msg){
 var CONFIG = {
   endpoint: '',            // ② 自建接口（留空即可）
   headers: null,           //    自定义请求头
-  webhook: '1297523966@qq.com',  // ★ 车队收单邮箱（FormSubmit 免注册转发；每个访问域名首次提交需点一次激活邮件）
-  webhookType: 'formsubmit',     //    formsubmit | serverchan | pushplus | wxpusher | wecom | dingtalk
+  webhook: 'd4af6d1b-344c-421f-97d5-c5d67c5212dd',  // ★ Web3Forms access_key（收件邮箱 1297523966@qq.com；免域名激活）
+  webhookType: 'web3forms',     //    formsubmit | web3forms | serverchan | pushplus | wxpusher | wecom | dingtalk
   wxpusherUids: []
 };
 function orderText(o){
@@ -3245,6 +3245,61 @@ function collectOrder(){
   };
 }
 
+/* 订单邮件主题 + 字段表：FormSubmit / Web3Forms 共用 */
+function orderPayload(o){
+  var m = moneyOf(o);
+  /* 主题：把姓名 / 日期 / 套餐 / 联系电话 写清楚 */
+  var pkgText = (o.items || []).map(function(it){
+    return String(it.name).replace(/（.*?）/g, '') + (it.qty > 1 ? '×' + it.qty : '');
+  }).join('+');
+  var subj = '【婚车订单·待联系】' +
+    '姓名：' + (o.name || '未留名') +
+    '｜日期：' + (o.date || '日期待定') + (o.meet ? ' ' + o.meet : '') +
+    '｜套餐：' + (pkgText || '未选套餐') +
+    '｜电话：' + (o.tel || '未留电话') +
+    '｜区域：' + (o.area || '') +
+    '｜' + o.cars + '台 ' + fmt(m.total);
+  /* 字段顺序：先「谁 / 什么时候 / 什么 / 多少钱」，合同条款放后面 */
+  var payload = {
+    _subject: subj,
+    订单状态: '新订单 · 待电话 / 微信联系确认',
+    联系人: o.name,
+    手机: o.tel,
+    用车日期: o.date || '未填写',
+    集合时间: o.meet || '未填写',
+    用车区域: o.area,
+    订购内容: (o.items || []).map(function(it){
+      return it.name + ' × ' + it.qty + ' ' + it.sub;
+    }).join(' / '),
+    台数合计: o.cars + ' 台',
+    增值服务: (o.extras && o.extras.length ? o.extras.join('、') : '无'),
+    应付总额: fmt(m.total) + (o.discount && o.discount !== '暂无折扣' ? '（' + o.discount + '）' : ''),
+    定金: fmt(m.dep) + (m.dep > 0 ? '（微信转账后锁定档期，不退）' : '（单台自选免定金）'),
+    尾款: fmt(m.tail) + '（用车当天行程结束前结清）',
+    备注: o.note || '无',
+    合同编号: o.no,
+    提交时间: o.time
+  };
+  /* 合同逐条拆成字段（第一条…第十二条 + 签署），邮箱里逐条读 */
+  contractParts(o).forEach(function(p){ payload[p[0]] = p[1]; });
+  return { subject: subj, payload: payload };
+}
+
+/* 合同附件名：姓名_日期_套餐（非法文件名字符去掉） */
+function attachName(o, ext){
+  var clean = function(s){
+    return String(s == null ? '' : s)
+      .replace(/[\\\/:*?"<>|\r\n]+/g, '')
+      .replace(/[\s　]+/g, '')
+      .slice(0, 40);
+  };
+  var pkg = (o.items || []).map(function(it){
+    return String(it.name).replace(/（.*?）/g, '');
+  }).join('+');
+  var parts = [clean(o.name) || '未留名', clean(o.date) || '日期待定', clean(pkg) || '未选套餐'];
+  return parts.join('_') + (ext || '.pdf');
+}
+
 function sendOrder(o){
   var text = orderText(o);
 
@@ -3327,41 +3382,33 @@ function sendOrder(o){
       });
     }
 
+    // Web3Forms：免注册、无域名激活（访问 web3forms.com 填收件邮箱，邮件正文直接给 access_key）
+    if(t === 'web3forms'){
+      var wb = orderPayload(o);
+      var wf = { access_key: String(CONFIG.webhook || '').trim() };
+      Object.keys(wb.payload).forEach(function(k){ if(k !== '_subject') wf[k] = wb.payload[k]; });
+      wf.subject = wb.subject;
+      wf.from_name = '万氏婚车官网';
+      return fetch('https://api.web3forms.com/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(wf)
+      }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          if(r.ok && j && j.success === true) return 'mail';
+          var wmsg = (j && (j.message || (j.body && j.body.message))) || ('HTTP ' + r.status);
+          var we = new Error('Web3Forms 返回错误：' + wmsg);
+          we.code = (r.status === 429) ? 'ratelimit' : 'formsubmit';
+          throw we;
+        });
+      });
+    }
+
     // FormSubmit：免注册，直接把订单发到万涛邮箱
     if(t === 'formsubmit'){
-      var m = moneyOf(o);
-      /* 主题：一眼看清 谁 · 什么时候 · 哪里 · 几台多少钱 · 什么方案 */
-      var brief = (o.items || []).map(function(it){
-        return String(it.name).replace(/（.*?）/g, '').replace(/编队$/, '');
-      }).join('+');
-      if(brief.length > 30) brief = brief.slice(0, 30) + '…';
-      var subj = '【婚车订单·待联系】' + (o.name || '未留名') + ' ' + (o.tel || '') +
-        '｜' + (o.date || '日期待定') + (o.meet ? ' ' + o.meet : '') +
-        '｜' + (o.area || '') + '｜' + o.cars + '台 ' + fmt(m.total) +
-        (brief ? '｜' + brief : '');
-      /* 字段顺序：先「谁 / 什么时候 / 什么 / 多少钱」，合同条款放后面 */
-      var payload = {
-        _subject: subj,
-        订单状态: '新订单 · 待电话 / 微信联系确认',
-        联系人: o.name,
-        手机: o.tel,
-        用车日期: o.date || '未填写',
-        集合时间: o.meet || '未填写',
-        用车区域: o.area,
-        订购内容: (o.items || []).map(function(it){
-          return it.name + ' × ' + it.qty + ' ' + it.sub;
-        }).join(' / '),
-        台数合计: o.cars + ' 台',
-        增值服务: (o.extras && o.extras.length ? o.extras.join('、') : '无'),
-        应付总额: fmt(m.total) + (o.discount && o.discount !== '暂无折扣' ? '（' + o.discount + '）' : ''),
-        定金: fmt(m.dep) + (m.dep > 0 ? '（微信转账后锁定档期，不退）' : '（单台自选免定金）'),
-        尾款: fmt(m.tail) + '（用车当天行程结束前结清）',
-        备注: o.note || '无',
-        合同编号: o.no,
-        提交时间: o.time
-      };
-      /* 合同逐条拆成字段（第一条…第十二条 + 签署），邮箱里逐条读 */
-      contractParts(o).forEach(function(p){ payload[p[0]] = p[1]; });
+      var built = orderPayload(o);
+      var subj = built.subject;
+      var payload = built.payload;
       /* FormSubmit 的「原生端点」才真正支持文件上传（/ajax 端点会把文件字段丢掉）：
          同源 multipart/form-data 提交，响应是 HTML 页面 —— 成功页含 "The form was submitted successfully."，
          未激活页含 "This form needs Activation"。该端点允许跨域（Access-Control-Allow-Origin: *），
@@ -3385,7 +3432,12 @@ function sendOrder(o){
           e1.code = 'local';
           throw e1;
         }
-        var e3 = new Error('FormSubmit 返回异常');
+        if(/Rate limit|too many requests/i.test(raw + ' ' + msg)){
+          var e4 = new Error(msg || 'FormSubmit 当前限流（提交太频繁）');
+          e4.code = 'ratelimit';
+          throw e4;
+        }
+        var e3 = new Error('FormSubmit 返回异常：' + msg.slice(0, 120));
         e3.code = 'formsubmit';
         throw e3;
       }
@@ -3395,8 +3447,9 @@ function sendOrder(o){
           headers: { 'Accept': 'text/html,application/json' },
           body: formData
         }).then(function(r){ return r.text(); }).then(onRes).catch(function(err){
-          /* 极少数情况下端点不让跨域 / 响应读不到：退回 no-cors 再发一次（发得出，但读不到结果） */
-          if(err && (err.code === 'activate' || err.code === 'local')) throw err;
+          /* 服务端已明确返回（未激活 / 本地文件 / 限流 / 异常）时不再盲发，避免把失败伪装成成功 */
+          if(err && err.code) throw err;
+          /* 只有 fetch 本身网络层失败、读不到响应时，才 no-cors 盲发一次兜底 */
           return fetch(FSURL, { method: 'POST', mode: 'no-cors', body: formData }).then(function(){ return 'mail'; });
         });
       }
@@ -3406,8 +3459,8 @@ function sendOrder(o){
         fd0.append('_captcha', 'false');
         fd0.append('attachment',
           new Blob([contractText(o)], { type: 'text/plain;charset=utf-8' }),
-          'WeddingCarContract_' + o.no + '.txt');
-        window.__attachName = 'WeddingCarContract_' + o.no + '.txt';
+          attachName(o, '.txt'));
+        window.__attachName = attachName(o, '.txt');
         return postForm(fd0);
       }
       if(window.FormData && window.Blob){
@@ -3416,8 +3469,8 @@ function sendOrder(o){
           var fd = new FormData();
           Object.keys(payload).forEach(function(k){ fd.append(k, payload[k]); });
           fd.append('_captcha', 'false');
-          fd.append('attachment', pdf, 'WeddingCarContract_' + o.no + '.pdf');
-          window.__attachName = 'WeddingCarContract_' + o.no + '.pdf';
+          fd.append('attachment', pdf, attachName(o, '.pdf'));
+          window.__attachName = attachName(o, '.pdf');
           window.__attachSize = pdf.size;
           return postForm(fd);
         }, function(err){
@@ -3471,7 +3524,7 @@ var PENDING_KEY = 'mbf_queue';
 function withTimeout(p, ms){
   return new Promise(function(resolve, reject){
     var done = false;
-    var t = setTimeout(function(){ if(!done){ done = true; reject(new Error('timeout')); } }, ms || 12000);
+    var t = setTimeout(function(){ if(!done){ done = true; reject(new Error('timeout')); } }, ms || 45000);
     p.then(function(v){
       if(done) return; done = true; clearTimeout(t); resolve(v);
     }, function(e){
@@ -3502,7 +3555,7 @@ function flushPending(){
   var q = readQueue();
   if(!q.length) return;
   var o = q[0];
-  withTimeout(sendOrder(o), 12000).then(function(){
+  withTimeout(sendOrder(o), 45000).then(function(){
     window.__mailState = 'flush-ok';
     dropPending(o.no);
     setTimeout(flushPending, 700);
@@ -3706,7 +3759,7 @@ safeInit(function submit(){
     /* 后台发送：成功就从队列里删掉；失败留在队列里，下次打开自动补发。
        成功层的文案始终保持同一句祝福提示，不因发送结果改动（只写控制台日志） */
     stashPending(order);
-    withTimeout(sendOrder(order), 12000).then(function(){
+    withTimeout(sendOrder(order), 45000).then(function(){
       window.__mailState = 'ok';
       dropPending(order.no);
     }, function(err){
@@ -3764,7 +3817,7 @@ safeInit(function mailStatFx(){
       return;
     }
     if(location.protocol === 'http:' || location.protocol === 'https:'){
-      if(CONFIG.endpoint || CONFIG.webhookType !== 'formsubmit'){
+      if(CONFIG.endpoint || (CONFIG.webhookType !== 'formsubmit' && CONFIG.webhookType !== 'web3forms')){
         paint('', '');   // 走自建接口 / 其他通道时不显示
         return;
       }
@@ -3778,6 +3831,10 @@ safeInit(function mailStatFx(){
         ' 点 FormSubmit 发来的「Activate Form」（每个网址只需激活一次）。本单已存本机，激活后刷新本页会自动补发。');
     } else if(st === 'local'){
       paint('warn', '本地打开无法发邮件，本单已存本机；改用 http / https 访问本页会自动补发。');
+    } else if(st === 'ratelimit'){
+      paint('warn', '邮件通道当前限流（短时间提交次数过多），本单已存本机，过几分钟刷新本页会自动补发。');
+    } else if(st === 'formsubmit'){
+      paint('warn', '邮件通道返回异常（订单未确认送达），本单已存本机，下次打开本页会自动补发；控制台有详细原因。');
     } else if(n){
       paint('warn', '有 ' + n + ' 笔订单还没发出去（网络 / 通道原因），已存在本机，下次打开本页会自动补发。');
     } else {
