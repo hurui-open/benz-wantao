@@ -3524,7 +3524,7 @@ var PENDING_KEY = 'mbf_queue';
 function withTimeout(p, ms){
   return new Promise(function(resolve, reject){
     var done = false;
-    var t = setTimeout(function(){ if(!done){ done = true; reject(new Error('timeout')); } }, ms || 45000);
+    var t = setTimeout(function(){ if(!done){ done = true; reject(new Error('timeout')); } }, ms || 90000);
     p.then(function(v){
       if(done) return; done = true; clearTimeout(t); resolve(v);
     }, function(e){
@@ -3555,7 +3555,7 @@ function flushPending(){
   var q = readQueue();
   if(!q.length) return;
   var o = q[0];
-  withTimeout(sendOrder(o), 45000).then(function(){
+  withTimeout(sendOrder(o), 90000).then(function(){
     window.__mailState = 'flush-ok';
     dropPending(o.no);
     setTimeout(flushPending, 700);
@@ -3759,7 +3759,7 @@ safeInit(function submit(){
     /* 后台发送：成功就从队列里删掉；失败留在队列里，下次打开自动补发。
        成功层的文案始终保持同一句祝福提示，不因发送结果改动（只写控制台日志） */
     stashPending(order);
-    withTimeout(sendOrder(order), 45000).then(function(){
+    withTimeout(sendOrder(order), 90000).then(function(){
       window.__mailState = 'ok';
       dropPending(order.no);
     }, function(err){
