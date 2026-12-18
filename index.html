@@ -2850,8 +2850,8 @@ function toast(msg){
 var CONFIG = {
   endpoint: '',            // ② 自建接口（留空即可）
   headers: null,           //    自定义请求头
-  webhook: 'd4af6d1b-344c-421f-97d5-c5d67c5212dd',  // ★ Web3Forms access_key（收件邮箱 1297523966@qq.com；免域名激活）
-  webhookType: 'web3forms',     //    formsubmit | web3forms | serverchan | pushplus | wxpusher | wecom | dingtalk
+  webhook: '1297523966@qq.com',  // ★ 车队收单邮箱（FormSubmit 免注册转发，支持合同 PDF 附件；每个域名首次需点一次激活邮件）
+  webhookType: 'formsubmit',     //    formsubmit | web3forms | serverchan | pushplus | wxpusher | wecom | dingtalk
   wxpusherUids: []
 };
 function orderText(o){
